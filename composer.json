@@ -1,0 +1,59 @@
+{
+    "name": "spline/tus",
+    "description": "PSR-7 native server for the TUS resumable upload protocol",
+    "type": "library",
+    "license": "MIT",
+    "keywords": [
+        "tus",
+        "tus-protocol",
+        "resumable-upload",
+        "upload",
+        "psr-7",
+        "psr-17"
+    ],
+    "homepage": "https://splinephp.com",
+    "support": {
+        "issues": "https://github.com/splinephp/tus/issues",
+        "source": "https://github.com/splinephp/tus",
+        "email": "splinephp@gmail.com"
+    },
+    "authors": [
+        {
+            "name": "Maarten Thiebou"
+        }
+    ],
+    "require": {
+        "php": "^8.2",
+        "psr/http-message": "^2.0",
+        "psr/http-factory": "^1.0",
+        "ext-fileinfo": "*",
+        "psr/event-dispatcher": "^1.0"
+    },
+    "require-dev": {
+        "spline/http": "^0.1",
+        "phpunit/phpunit": "^10.5 || ^11",
+        "mikey179/vfsstream": "^1.6",
+        "friendsofphp/php-cs-fixer": "^3.94",
+        "phpstan/phpstan": "^2.2",
+        "phpstan/phpstan-phpunit": "^2.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Spline\\Tus\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Spline\\Tus\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "vendor/bin/phpunit --no-coverage",
+        "test:coverage": "php -d xdebug.mode=coverage ./vendor/bin/phpunit --stderr --coverage-html=tests/coverage",
+        "cs": "vendor/bin/php-cs-fixer fix --dry-run --diff --allow-risky=yes",
+        "cs:fix": "vendor/bin/php-cs-fixer fix --allow-risky=yes",
+        "stan": "@php -d memory_limit=1G vendor/bin/phpstan analyse --configuration phpstan.php"
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
