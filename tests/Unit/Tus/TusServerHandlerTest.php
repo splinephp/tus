@@ -436,4 +436,67 @@ class TusServerHandlerTest extends TusTestCase
 
         $this->assertSame(201, $response->getStatusCode());
     }
+    /**
+     * PATCH with Upload-Checksum: a mismatching chunk is discarded on its
+     * own; the upload stays at its offset and the chunk can be resent.
+     */
+    private function createUpload(string $name, int $length): void
+    {
+        $response = $this->server->handleRequest($this->makeRequest('POST', '/tus/' . $name, [
+            'Upload-Length' => (string)$length,
+            'Upload-Metadata' => $this->makeMetadataHeader(['filename' => $name]),
+        ]));
+        $this->assertSame(201, $response->getStatusCode());
+    }
+
+    private function patch(string $name, int $offset, string $chunk, ?string $checksumOf = null): \Psr\Http\Message\ResponseInterface
+    {
+        $headers = ['Upload-Offset' => (string)$offset];
+        if ($checksumOf !== null) {
+            $headers['Upload-Checksum'] = 'sha1 ' . base64_encode(sha1($checksumOf, true));
+        }
+
+        return $this->server->handleRequest($this->makeRequest('PATCH', '/tus/' . $name, $headers, $chunk));
+    }
+
+    public function testPatchWithMatchingChecksumAppendsTheChunk(): void
+    {
+        $this->createUpload('sum-ok.txt', 20);
+
+        $response = $this->patch('sum-ok.txt', 0, 'first-chunk', 'first-chunk');
+
+        $this->assertSame(204, $response->getStatusCode());
+        $this->assertSame('11', $response->getHeaderLine('Upload-Offset'));
+        $this->assertSame('first-chunk', file_get_contents($this->tmpDir . '/sum-ok.txt'));
+    }
+
+    public function testChecksumMismatchKeepsTheUploadAtItsOffset(): void
+    {
+        $this->createUpload('sum-bad.txt', 20);
+        $this->assertSame(204, $this->patch('sum-bad.txt', 0, 'first-', 'first-')->getStatusCode());
+
+        $response = $this->patch('sum-bad.txt', 6, 'corrupted!', 'second-ok!');
+
+        $this->assertSame(460, $response->getStatusCode());
+        $this->assertSame('6', $response->getHeaderLine('Upload-Offset'));
+        $this->assertTrue($this->server->getStorageBackend()->containerExists('sum-bad.txt'));
+        $this->assertSame('first-', file_get_contents($this->tmpDir . '/sum-bad.txt'));
+
+        $head = $this->server->handleRequest($this->makeRequest('HEAD', '/tus/sum-bad.txt'));
+        $this->assertSame(200, $head->getStatusCode());
+        $this->assertSame('6', $head->getHeaderLine('Upload-Offset'));
+    }
+
+    public function testChunkCanBeResentAfterAChecksumMismatch(): void
+    {
+        $this->createUpload('sum-retry.txt', 16);
+        $this->assertSame(460, $this->patch('sum-retry.txt', 0, 'garbled-content!', 'expected-content')->getStatusCode());
+
+        $response = $this->patch('sum-retry.txt', 0, 'expected-content', 'expected-content');
+
+        $this->assertSame(204, $response->getStatusCode());
+        $this->assertSame('16', $response->getHeaderLine('Upload-Offset'));
+        $this->assertSame('expected-content', file_get_contents($this->tmpDir . '/sum-retry.txt'));
+        $this->assertFalse($this->server->getStorageBackend()->containerExists('sum-retry.txt'), 'the upload completed');
+    }
 }

@@ -342,37 +342,71 @@ class TusServer
             $this->backend->create($fileName);
         }
 
-        while (!$body->eof()) {
-            $chunk = $body->read(min($this->chunkSize, 65536));
-            if ($chunk === '') {
-                break;
-            }
-            if ($ctx !== null) {
-                hash_update($ctx, $chunk);
-            }
-            $this->backend->append($fileName, $chunk);
-            $nowSize = $this->backend->getSize($fileName);
-            if ($nowSize > $this->chunkSize + $offset && strlen($chunk) > $this->chunkSize) {
-                $this->backend->delete($fileName);
-                $this->backend->containerDelete($fileName);
-
-                return $this->createResponse(413, [], 'Chunk size exceeds limit');
-            }
-            if ($declaredLength !== null && $nowSize > $declaredLength) {
-                $this->backend->delete($fileName);
-                $this->backend->containerDelete($fileName);
-
-                return $this->createResponse(413, [], 'Upload exceeds declared length');
+        // A chunk with a checksum is held back until it is verified: on a
+        // mismatch the upload must stay at its current offset, so the client
+        // can send the same chunk again. php://temp keeps small chunks in
+        // memory and spills larger ones to a temporary file.
+        $buffer = null;
+        if ($ctx !== null) {
+            $buffer = fopen('php://temp', 'w+b');
+            if ($buffer === false) {
+                throw new TusException('Failed to buffer the chunk for checksum verification');
             }
         }
 
-        if ($ctx !== null) {
-            $localChecksum = base64_encode(hash_final($ctx, true));
-            if ($localChecksum !== $patchChecksum->value) {
-                $this->backend->delete($fileName);
-                $this->backend->containerDelete($fileName);
+        try {
+            $received = 0;
+            while (!$body->eof()) {
+                $chunk = $body->read(min($this->chunkSize, 65536));
+                if ($chunk === '') {
+                    break;
+                }
+                if ($buffer !== null) {
+                    hash_update($ctx, $chunk);
+                    if (fwrite($buffer, $chunk) !== strlen($chunk)) {
+                        throw new TusException('Failed to buffer the chunk for checksum verification');
+                    }
+                    $received += strlen($chunk);
+                    $nowSize = $offset + $received;
+                } else {
+                    $this->backend->append($fileName, $chunk);
+                    $nowSize = $this->backend->getSize($fileName);
+                }
+                if ($nowSize > $this->chunkSize + $offset && strlen($chunk) > $this->chunkSize) {
+                    $this->backend->delete($fileName);
+                    $this->backend->containerDelete($fileName);
 
-                return $this->createResponse(460, ['Upload-Offset' => (string)$offset], 'Checksum mismatch');
+                    return $this->createResponse(413, [], 'Chunk size exceeds limit');
+                }
+                if ($declaredLength !== null && $nowSize > $declaredLength) {
+                    $this->backend->delete($fileName);
+                    $this->backend->containerDelete($fileName);
+
+                    return $this->createResponse(413, [], 'Upload exceeds declared length');
+                }
+            }
+
+            if ($buffer !== null) {
+                $localChecksum = base64_encode(hash_final($ctx, true));
+                if ($localChecksum !== $patchChecksum->value) {
+                    // Discard only this chunk; the upload keeps what it had.
+                    return $this->createResponse(460, ['Upload-Offset' => (string)$offset], 'Checksum mismatch');
+                }
+
+                rewind($buffer);
+                while (!feof($buffer)) {
+                    $verified = fread($buffer, 65536);
+                    if ($verified === false) {
+                        throw new TusException('Failed to read the verified chunk');
+                    }
+                    if ($verified !== '') {
+                        $this->backend->append($fileName, $verified);
+                    }
+                }
+            }
+        } finally {
+            if ($buffer !== null) {
+                fclose($buffer);
             }
         }
 
